@@ -1,21 +1,21 @@
 // Jeju Coffee eCommerce Logistics Dashboard - Cloudflare Build Trigger
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Menu, Sun, Moon, RefreshCw, CloudRain, Cloud, Check, Download, X, Milk, PenTool, PlusCircle, Navigation, Phone } from 'lucide-react';
+import { Sun, Moon, RefreshCw, CloudRain, Cloud, Check } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import Sidebar from './components/Sidebar';
+import BottomNav from './components/BottomNav';
 import NextDestination from './components/NextDestination';
-import RemainingRoutes from './components/RemainingRoutes';
 import RightColumn from './components/RightColumn';
-import FloatingStatus from './components/FloatingStatus';
 import DataInputView from './components/DataInputView';
 import AnalysisView from './components/AnalysisView';
 import LogisticsView from './components/LogisticsView';
+import StoresView from './components/StoresView';
 import AIInsightsView from './components/AIInsightsView';
 import { APPS_SCRIPT_URLS, JEJU_COORDS } from './utils/constants';
-
-const RANCHES = [
-  { id: 1, name: "다원 목장" }
-];
+import { NAV_ITEMS } from './utils/navItems';
+import { fetchDirectory, findContact, type StoreContact } from './utils/storeDirectory';
+import { countStores, findActiveWeek, loadPeriod, savePeriod } from './utils/weekSelection';
+import { getWeekSchedules, isParticipating, parseJoinDate } from './utils/storeParticipation';
 
 import { supabase } from './utils/supabase';
 
@@ -149,15 +149,15 @@ const parseSheetData = (result: any, currentRequestMonth: string) => {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState(() => {
-    return localStorage.getItem('jejueco_activeTab') || 'home';
+    // 삭제된 메뉴가 저장되어 있으면 빈 화면이 되므로 첫 화면으로 보냄
+    const savedTab = localStorage.getItem('jejueco_activeTab');
+    return NAV_ITEMS.some(item => item.id === savedTab) ? savedTab! : 'home';
   });
 
   useEffect(() => {
     localStorage.setItem('jejueco_activeTab', activeTab);
   }, [activeTab]);
 
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false); 
-  const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = useState(true);
   const [isDarkMode, setIsDarkMode] = useState(() => {
     const savedTheme = localStorage.getItem('jeju_darkMode');
     return savedTheme !== 'false';
@@ -173,9 +173,13 @@ export default function App() {
   const currentMonth = (now.getMonth() + 1) + '월';
 
   // Home View State
-  const [selectedYear, setSelectedYear] = useState(currentYear);
-  const [selectedMonth, setSelectedMonth] = useState(currentMonth); 
-  const [selectedWeek, setSelectedWeek] = useState('1주차');
+  // 오늘 보고 있던 연/월/주차가 있으면 새로고침 후에도 그대로 이어서 작성
+  const [savedPeriod] = useState(() => loadPeriod());
+  const [selectedYear, setSelectedYear] = useState(savedPeriod?.year ?? currentYear);
+  const [selectedMonth, setSelectedMonth] = useState(savedPeriod?.month ?? currentMonth); 
+  const [selectedWeek, setSelectedWeek] = useState(savedPeriod?.week ?? '1주차');
+  // 현재 불러온 달에서 기록이 진행 중인 주차
+  const [activeWeek, setActiveWeek] = useState<string | null>(null);
   const availableYears = ['2025', '2026'];
   const availableMonths = selectedYear === '2025' 
     ? ['4월', '5월', '6월', '7월', '8월', '9월', '10월', '11월', '12월']
@@ -184,7 +188,6 @@ export default function App() {
   const [locations, setLocations] = useState<any[]>([]);
   const [weeklyTotals, setWeeklyTotals] = useState<any[]>([]);
   const [logs, setLogs] = useState<any[]>([]);
-  const [ranchLogs, setRanchLogs] = useState<any[]>([]);
 
   const [isSyncing, setIsSyncing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -198,8 +201,11 @@ export default function App() {
   const [isSuccessModalOpen, setIsSuccessModalOpen] = useState(false);
   const [countdown, setCountdown] = useState(3);
   const [editingRecord, setEditingRecord] = useState<any>(null);
-  const [forcedCategory, setForcedCategory] = useState<string | undefined>(undefined);
-  const isFirstLoad = useRef(true);
+  // true면 다음 동기화 때 진행 중인 주차를 자동으로 선택한다
+  const autoSelectWeek = useRef(savedPeriod === null);
+  const loadedPeriodKey = useRef('');
+  const latestRequestId = useRef(0);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const submissionsRef = useRef<{[key: string]: {date: string, time: string}}>(
     JSON.parse(localStorage.getItem('recentSubmissions') || '{}')
   );
@@ -260,6 +266,25 @@ export default function App() {
 
   useEffect(() => { fetchWeather(); }, []);
 
+  // 매장 주소/연락처 (구글 시트 '참여매장 리스트')
+  const [storeContacts, setStoreContacts] = useState<StoreContact[]>([]);
+  const [isLoadingContacts, setIsLoadingContacts] = useState(false);
+  const [contactsError, setContactsError] = useState<string | null>(null);
+  const loadContacts = useCallback(async () => {
+    setIsLoadingContacts(true);
+    setContactsError(null);
+    try {
+      setStoreContacts(await fetchDirectory());
+    } catch (e: any) {
+      console.error('매장 목록 불러오기 실패', e);
+      setContactsError(e.message);
+    } finally {
+      setIsLoadingContacts(false);
+    }
+  }, []);
+
+  useEffect(() => { loadContacts(); }, [loadContacts]);
+
   // 성공 모달이 열리면 카운트다운 타이머 구동
   useEffect(() => {
     if (isSuccessModalOpen) {
@@ -280,6 +305,17 @@ export default function App() {
 
   // 2.2 Google Sheet 데이터 동기화 (Supabase 제거)
   const syncWithSupabase = useCallback(async (targetYear = selectedYear, targetMonth = selectedMonth, targetWeek = selectedWeek) => {
+    const requestId = ++latestRequestId.current;
+    const isStale = () => requestId !== latestRequestId.current;
+    // 실제로 표시할 주차를 확정하고, 새로고침해도 유지되도록 저장
+    const commitWeek = (week: string) => {
+      autoSelectWeek.current = false;
+      loadedPeriodKey.current = `${targetYear}|${targetMonth}|${week}`;
+      setSelectedWeek(week);
+      savePeriod({ year: targetYear, month: targetMonth, week });
+      setHasLoaded(true);
+    };
+
     setIsSyncing(true);
     setErrorMessage(null);
     try {
@@ -299,6 +335,7 @@ export default function App() {
         const apiUrl = `${urlBase}?action=collections&year=${encodeURIComponent(targetYear)}&month=${encodeURIComponent(String(monthNum))}&t=${timestamp}`;
         const response = await fetch(apiUrl, { redirect: 'follow' });
         const result = await response.json();
+        if (isStale()) return;
 
         if (!result.ok || !result.data) {
           const errMsg = result.error?.message || result.error || '2025년 데이터를 불러오지 못했습니다.';
@@ -313,9 +350,6 @@ export default function App() {
 
         setAvailableWeeks(dynamicWeeks);
         const effectiveWeek = dynamicWeeks.includes(targetWeek) ? targetWeek : dynamicWeeks[0];
-        if (effectiveWeek !== targetWeek) {
-          setSelectedWeek(effectiveWeek);
-        }
 
         const parsedLocations = stores.map((store) => {
           const locName = String(store.storeName || '').trim();
@@ -345,6 +379,7 @@ export default function App() {
             lng,
             total: totalWeight,
             currentWeight,
+            isParticipating: true,
             status,
             note: store.note ? String(store.note) : '',
             category: locName === '다원목장' ? '목장 데이터' : '커피박 수거',
@@ -410,20 +445,24 @@ export default function App() {
             if (String(s.storeName || '').trim() === '다원목장') return sum;
             return sum + Number(s.weeklyKg?.[idx] || 0);
           }, 0),
+          ...countStores(stores
+            .filter((s) => String(s.storeName || '').trim() !== '다원목장')
+            .map((s) => String(s.weeklyKg?.[idx] ?? '').trim())),
         }));
 
         setLocations(locationsWithNext);
         setLogs(tempLogs);
-        setRanchLogs([]);
         setWeeklyTotals(tempWeeklyTotals);
         setLastSyncTime(new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }));
-        isFirstLoad.current = false;
+        setActiveWeek(null);
+        commitWeek(effectiveWeek);
         return;
       }
 
       const url = `${urlBase}?sheet=${encodeURIComponent(sheetName)}&year=${encodeURIComponent(targetYear)}&t=${timestamp}`;
       const response = await fetch(url, { redirect: 'follow' });
       const result = await response.json();
+      if (isStale()) return;
 
       if (result.error) {
         throw new Error(`${result.error} (요청한 시트: '${sheetName}') - 시트 하단의 탭 이름과 정확히 일치하는지 확인해주세요.`);
@@ -476,7 +515,6 @@ export default function App() {
       });
       const depthColIndex = headerRow.findIndex((cell: any) => String(cell).includes('심도') || String(cell).includes('높이'));
       const humidityColIndex = headerRow.findIndex((cell: any) => String(cell).includes('외부습도') || String(cell).includes('습도'));
-      const moistureColIndex = headerRow.findIndex((cell: any) => String(cell).includes('함수율'));
 
       const validRows = data.filter((row: any[]) => row[0] && !isNaN(Number(row[0])) && row[nameColIndex] && !String(row[nameColIndex]).includes('총계'));
 
@@ -495,6 +533,32 @@ export default function App() {
           }
         }
       });
+
+      // 화면에 표시할 주차 결정
+      const isRanchRow = (row: any[]) => {
+        const category = categoryColIndex !== -1 ? String(row[categoryColIndex] ?? '').replace(/\s/g, '') : '';
+        return String(row[nameColIndex]).trim() === '다원목장' || category === '제주우유까대기' || category === '목장데이터';
+      };
+      const cafeRows = validRows.filter((row: any[]) => !isRanchRow(row));
+      const cellAt = (row: any[], idx: number) => String(row[idx] ?? '').trim();
+
+      // 참여일 기준으로 주차별 수거 대상 매장 결정
+      const rangeRow = data[data.indexOf(headerRow) + 1] ?? [];
+      const weekSchedules = getWeekSchedules(
+        weekColIndices.map(({ idx }: { idx: number }) => String(rangeRow[idx] ?? '')), Number(targetYear), monthNum);
+      const participatesInWeek = (row: any[], weekIndex: number) => {
+        if (weekIndex < 0) return true;
+        const joinDate = joinDateColIndex !== -1 ? parseJoinDate(row[joinDateColIndex]) : null;
+        return isParticipating(joinDate, weekSchedules[weekIndex].collectionDay, cellAt(row, weekColIndices[weekIndex].idx));
+      };
+      const weekInProgress = findActiveWeek(weekColIndices.map(({ label, idx }: { label: string, idx: number }, weekIndex: number) => ({
+        label,
+        cells: cafeRows.filter((row: any[]) => participatesInWeek(row, weekIndex)).map((row: any[]) => cellAt(row, idx)),
+      })));
+      const isWeekInSheet = weekColIndices.some(({ label }: { label: string }) => label === targetWeek);
+      const effectiveWeek = (autoSelectWeek.current || !isWeekInSheet) ? (weekInProgress ?? targetWeek) : targetWeek;
+
+      const effectiveWeekIndex = weekColIndices.findIndex(({ label }: { label: string }) => label === effectiveWeek);
 
       const getHistoryForMonth = (headerRow: any[], rows: any[], targetLocName: string) => {
         const hNameColIdx = headerRow.indexOf('매장명');
@@ -541,7 +605,7 @@ export default function App() {
 
         // Current status/weight based on targetWeek
         // Use findLastIndex or search backwards because same week labels ("1주차") can exist in prevMonthResult
-        const targetCombinedIdx = combinedHistory.map(h => h.name).lastIndexOf(targetWeek);
+        const targetCombinedIdx = combinedHistory.map(h => h.name).lastIndexOf(effectiveWeek);
         // Show last 4 weeks trend ending before current target week
         const historyToShow = targetCombinedIdx !== -1 
           ? combinedHistory.slice(Math.max(0, targetCombinedIdx - 4), targetCombinedIdx)
@@ -564,13 +628,13 @@ export default function App() {
 
           if (strVal !== "") {
             if (strVal === '-' || (isNaN(Number(strVal)) && strVal !== '')) {
-              if (label === targetWeek) {
+              if (label === effectiveWeek) {
                 status = 'skipped';
                 note = strVal;
               }
             } else if (!isNaN(numVal)) {
               totalWeight += numVal;
-              if (label === targetWeek) {
+              if (label === effectiveWeek) {
                 currentWeight = numVal;
                 status = 'done';
                 // 해당 주차에만 메모를 표시 (다른 주차로 메모 누수 방지)
@@ -594,6 +658,7 @@ export default function App() {
           lng,
           total: totalWeight,
           currentWeight: currentWeight,
+          isParticipating: participatesInWeek(row, effectiveWeekIndex),
           status,
           note: note,
           category: (() => {
@@ -710,9 +775,6 @@ export default function App() {
       const dynamicWeeks = weekColIndices.map(wi => wi.label);
       if (dynamicWeeks.length > 0) {
         setAvailableWeeks(dynamicWeeks);
-        if (!dynamicWeeks.includes(targetWeek)) {
-          setSelectedWeek(dynamicWeeks[0]);
-        }
       }
 
       // 정렬 (completed 뒤로, pending 앞으로)
@@ -725,7 +787,7 @@ export default function App() {
       // Next location logic (isNext) -> 목장 데이터는 메인 수거 동선에서 제외
       let foundNext = false;
       const locationsWithNext = parsedLocations.map((loc: any) => {
-        if (loc.category !== '목장 데이터' && loc.status === 'pending' && !foundNext) {
+        if (loc.category !== '목장 데이터' && loc.isParticipating && loc.status === 'pending' && !foundNext) {
           foundNext = true;
           return { ...loc, isNext: true };
         }
@@ -750,186 +812,152 @@ export default function App() {
             }
           });
         }
-        return { name: w, weight };
+        const weekIndex = weekColIndices.findIndex(wi => wi.label === w);
+        const targetRows = cafeRows.filter((row: any[]) => participatesInWeek(row, weekIndex));
+        // 신규: 이번 주차부터 수거 대상이 된 매장 (첫 주차는 참여일이 그 주차 안에 있는 매장)
+        const added = targetRows.filter((row: any[]) => weekIndex > 0
+          ? !participatesInWeek(row, weekIndex - 1)
+          : (parseJoinDate(row[joinDateColIndex]) ?? 0) >= weekSchedules[0].start).length;
+        return { name: w, weight, added, ...countStores(targetRows.map((row: any[]) => cellAt(row, weekColIndices[weekIndex].idx))) };
       });
 
       setLocations(locationsWithNext);
       setLogs(tempLogs);
 
-      // 목장 데이터 따로 수집 (다원목장 위치 항목에서 주차별 데이터를 추출)
-      const ranchRow = validRows.find((row: any[]) => String(row[nameColIndex]).trim() === '다원목장');
-      if (ranchRow) {
-        // 1단계: 수거량이 있는 주차 인덱스 수집
-        const filledWeeks: {label: string, idx: number, weight: number}[] = [];
-        weekColIndices.forEach(({label, idx}) => {
-          const weightVal = ranchRow[idx];
-          const strVal = weightVal !== undefined && weightVal !== null ? String(weightVal).trim() : '';
-          if (strVal !== '' && !isNaN(parseFloat(strVal)) && parseFloat(strVal) > 0) {
-            filledWeeks.push({ label, idx, weight: parseFloat(strVal) });
-          }
-        });
-
-        // 2단계: 상세 필드는 마지막 기록 주차에만 붙이기 (시트에서 행 하나에 하나의 값만 있으므로)
-        const detailFields = {
-          depth: depthColIndex !== -1 && ranchRow[depthColIndex] !== undefined ? String(ranchRow[depthColIndex]) : '',
-          temp: tempColIndex !== -1 && ranchRow[tempColIndex] !== undefined ? String(ranchRow[tempColIndex]) : '',
-          humidity: humidityColIndex !== -1 && ranchRow[humidityColIndex] !== undefined ? String(ranchRow[humidityColIndex]) : '',
-          workingTime: workingTimeColIndex !== -1 && ranchRow[workingTimeColIndex] !== undefined ? String(ranchRow[workingTimeColIndex]) : '',
-          moisture: moistureColIndex !== -1 && ranchRow[moistureColIndex] !== undefined ? String(ranchRow[moistureColIndex]) : '',
-          mixture: mixtureColIndex !== -1 && ranchRow[mixtureColIndex] !== undefined ? String(ranchRow[mixtureColIndex]) : '',
-          memo: memoColIndex !== -1 && ranchRow[memoColIndex] !== undefined ? String(ranchRow[memoColIndex]) : '',
-        };
-
-        const tempRanchLogs = filledWeeks.map((fw, i) => {
-          const matchedRanchLog = fetchedLogs.find((l: any) => 
-            String(l.연도) === targetYear &&
-            String(l.월) === targetMonth &&
-            String(l.주차) === fw.label &&
-            String(l.매장명).trim() === '다원목장'
-          );
-          
-          return {
-            id: `ranch-${fw.label}`,
-            weekLabel: fw.label,
-            weight: fw.weight,
-            date: matchedRanchLog && matchedRanchLog.날짜 ? formatDateSafely(String(matchedRanchLog.날짜)) :
-                  formatDateSafely(dateColIndex !== -1 && ranchRow[dateColIndex] ? String(ranchRow[dateColIndex]) : fw.label),
-            time: matchedRanchLog && matchedRanchLog.시간 ? formatTimeSafely(String(matchedRanchLog.시간)) :
-                  formatTimeSafely(timeColIndex !== -1 && ranchRow[timeColIndex] ? String(ranchRow[timeColIndex]) : '기록됨'),
-            // 상세 필드는 마지막 주차에만 첨부
-            ...(i === filledWeeks.length - 1 ? detailFields : { depth: '', temp: '', humidity: '', workingTime: '', moisture: '', mixture: '', memo: '' }),
-          };
-        });
-        setRanchLogs(tempRanchLogs);
-      } else {
-        setRanchLogs([]);
-      }
       setWeeklyTotals(tempWeeklyTotals);
       setLastSyncTime(new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }));
 
-      // 처음 로드되거나 수동 새로고침 시, 데이터가 아예 없는 첫 주차를 자동으로 선택
-      if (isFirstLoad.current) {
-        const firstEmptyWeek = tempWeeklyTotals.find(w => w.weight === 0);
-        if (firstEmptyWeek && firstEmptyWeek.name !== targetWeek) {
-          setSelectedWeek(firstEmptyWeek.name);
-        }
-        isFirstLoad.current = false;
-      }
+      setActiveWeek(weekInProgress ?? null);
+      commitWeek(effectiveWeek);
 
     } catch (e: any) { 
+      if (isStale()) return;
       console.error("데이터 연동 에러:", e);
       setErrorMessage(`연동 에러: ${e.message}`); 
     } finally { 
-      setIsSyncing(false); 
+      if (!isStale()) setIsSyncing(false); 
     }
   }, [selectedYear, selectedMonth, selectedWeek]);
 
   // Initial Load
   useEffect(() => {
+    // 동기화가 스스로 주차를 바꾼 경우에는 이미 그 주차 데이터를 들고 있으므로 다시 요청하지 않음
+    if (loadedPeriodKey.current === `${selectedYear}|${selectedMonth}|${selectedWeek}`) {
+      latestRequestId.current++; // 되돌아온 경우, 진행 중이던 다른 주차 요청의 응답은 버림
+      setIsSyncing(false);
+      savePeriod({ year: selectedYear, month: selectedMonth, week: selectedWeek });
+      return;
+    }
+    if (!autoSelectWeek.current) savePeriod({ year: selectedYear, month: selectedMonth, week: selectedWeek });
     syncWithSupabase(selectedYear, selectedMonth, selectedWeek);
   }, [selectedYear, selectedMonth, selectedWeek, syncWithSupabase]);
 
   // Derived state for Home View -> 목장 데이터 제외
   const cafeLocations = locations.filter(l => l.category !== '목장 데이터');
-  const doneCount = cafeLocations.filter(l => l.status === 'done' || l.status === 'skipped').length;
-  const progress = Math.round((doneCount / (cafeLocations.length || 1)) * 100);
-  const totalWeight = cafeLocations.reduce((sum, l) => sum + (l.status === 'done' ? l.currentWeight : 0), 0);
-  const nextLocation = cafeLocations.find(l => l.isNext);
-  const pendingLocations = cafeLocations.filter(l => l.status === 'pending' && !l.isNext);
-  const completedLocations = cafeLocations.filter(l => l.status === 'done' || l.status === 'skipped');
+  // 선택한 주차에 이미 참여 중인 매장만 수거 대상으로 셈
+  const weekLocations = cafeLocations.filter(l => l.isParticipating);
+  const nextLocation = weekLocations.find(l => l.isNext);
+  const pendingLocations = weekLocations.filter(l => l.status === 'pending');
+  const completedLocations = weekLocations.filter(l => l.status === 'done' || l.status === 'skipped');
+
+  const progress = Math.round((completedLocations.length / (weekLocations.length || 1)) * 100);
+
+  // 지금 기록해야 할 주차가 아닌 다른 기간을 보고 있는지
+  const isViewingOtherPeriod = hasLoaded && !isSyncing && (
+    selectedYear !== currentYear || selectedMonth !== currentMonth || (activeWeek !== null && selectedWeek !== activeWeek)
+  );
+  const goToActiveWeek = () => {
+    autoSelectWeek.current = true;
+    loadedPeriodKey.current = '';
+    setSelectedYear(currentYear);
+    setSelectedMonth(currentMonth);
+    syncWithSupabase(currentYear, currentMonth, selectedWeek);
+  };
+
+  const openRecordModal = (storeName = '') => {
+    setTargetStore(storeName);
+    setIsInputModalOpen(true);
+  };
+
+  const headerSelectClass = `min-h-[44px] px-2 rounded-xl border-none font-black text-base cursor-pointer ${isDarkMode ? 'bg-white/5 text-white' : 'bg-white text-gray-900 shadow-sm'}`;
 
   return (
-    <div className={`flex h-[100dvh] overflow-hidden transition-colors duration-500 ${isDarkMode ? "dark bg-[#1C1C1E] text-[#F5F5F7]" : "bg-[#F5F5F7] text-[#1D1D1F]"}`}>
+    <div className={`flex flex-col h-[100dvh] overflow-hidden transition-colors duration-500 ${isDarkMode ? "dark bg-[#1C1C1E] text-[#F5F5F7]" : "bg-[#F5F5F7] text-[#1D1D1F]"}`}>
       <Sidebar 
         activeTab={activeTab} 
         setActiveTab={setActiveTab} 
         isDarkMode={isDarkMode} 
-        isOpen={isSidebarOpen}
-        onClose={() => setIsSidebarOpen(false)}
       />
       
-      <main className={`flex-1 h-full overflow-y-auto [-webkit-overflow-scrolling:touch] p-4 md:p-6 lg:p-6 transition-all duration-300 lg:ml-[100px] flex flex-col`}>
-        <div className="w-full min-h-full flex flex-col pb-20 lg:pb-0">
+      <main className={`flex-1 min-h-0 overflow-y-auto [-webkit-overflow-scrolling:touch] p-4 md:p-6 lg:p-6 transition-all duration-300 lg:ml-[100px] flex flex-col`}>
+        <div className="w-full min-h-full flex flex-col">
           {/* Header */}
-          <header className={`p-4 md:p-6 rounded-[32px] mb-6 gap-4 md:gap-0 shrink-0 relative glass flex flex-col md:flex-row justify-between items-start md:items-end`}>
-            {/* Toast Message */}
-            {errorMessage && (
-              <div className="absolute top-0 left-1/2 transform -translate-x-1/2 -translate-y-full mb-4 px-4 py-2 bg-gray-800 text-white text-sm rounded-full shadow-lg z-50 animate-in slide-in-from-top-4">
-                {errorMessage}
-              </div>
-            )}
-            <div className="flex items-center gap-3 md:block w-full md:w-auto">
-              <button 
-                onClick={() => setIsSidebarOpen(true)}
-                className={`p-2 rounded-xl lg:hidden ${isDarkMode ? 'bg-gray-800 text-white' : 'bg-white text-gray-700 shadow-sm'}`}
+          <header className="p-3 md:p-5 rounded-[28px] mb-4 md:mb-6 gap-3 shrink-0 glass flex flex-col md:flex-row justify-between md:items-center">
+            {activeTab === 'stores' ? (
+              <h2 className={`min-h-[44px] px-2 flex items-center gap-2 text-xl font-black ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
+                매장 연락처
+                {storeContacts.length > 0 && <span className={`text-sm font-bold ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>참여 {storeContacts.filter(s => !s.hasLeft).length}곳</span>}
+              </h2>
+            ) : (
+            <div className="flex items-center gap-2 flex-wrap">
+              <select
+                aria-label="연도"
+                value={selectedYear}
+                onChange={(e) => {
+                  const newYear = e.target.value;
+                  autoSelectWeek.current = true;
+                  setSelectedYear(newYear);
+                  if (newYear === '2025' && ['1월', '2월', '3월'].includes(selectedMonth)) {
+                    setSelectedMonth('4월');
+                  }
+                }}
+                className={headerSelectClass}
               >
-                <Menu className="w-6 h-6" />
-              </button>
-              
-              <div>
-                {activeTab !== 'logistics' && (
-                  <p className={`text-base font-medium flex items-center gap-2 ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
-                    <select 
-                      value={selectedYear}
-                      onChange={(e) => {
-                        const newYear = e.target.value;
-                        setSelectedYear(newYear);
-                        let nextMonth = selectedMonth;
-                        if (newYear === '2025' && ['1월', '2월', '3월'].includes(selectedMonth)) {
-                          nextMonth = '4월';
-                          setSelectedMonth('4월');
-                        }
-                        syncWithSupabase(newYear, nextMonth, selectedWeek);
-                      }}
-                      className={`bg-transparent border-none font-bold focus:ring-0 cursor-pointer ${isDarkMode ? 'text-white' : 'text-gray-900'}`}
-                    >
-                      {availableYears.map(y => <option key={y} value={y}>{y}년</option>)}
-                    </select>
-                    <select 
-                      value={selectedMonth}
-                      onChange={(e) => {
-                        const newMonth = e.target.value;
-                        setSelectedMonth(newMonth);
-                        isFirstLoad.current = true; // 월 변경 시에도 최적 주차 자동 선택 활성화
-                        syncWithSupabase(selectedYear, newMonth, selectedWeek);
-                      }}
-                      className={`bg-transparent border-none font-bold focus:ring-0 cursor-pointer ${isDarkMode ? 'text-white' : 'text-gray-900'}`}
-                    >
-                      {availableMonths.map(m => <option key={m} value={m}>{m}</option>)}
-                    </select>
-                    {activeTab !== 'analysis' && (
-                      <select 
-                        value={selectedWeek}
-                        onChange={(e) => {
-                          const newWeek = e.target.value;
-                          setSelectedWeek(newWeek);
-                          syncWithSupabase(selectedYear, selectedMonth, newWeek);
-                        }}
-                        className={`bg-transparent border-none font-bold focus:ring-0 cursor-pointer ${isDarkMode ? 'text-white' : 'text-gray-900'}`}
-                      >
-                        {availableWeeks.map(w => <option key={w} value={w}>{w}</option>)}
-                      </select>
-                    )}
-                    {lastSyncTime && <span className="text-xs opacity-70 hidden sm:inline">({lastSyncTime} 업데이트)</span>}
-                  </p>
-                )}
-              </div>
+                {availableYears.map(y => <option key={y} value={y}>{y}년</option>)}
+              </select>
+              <select
+                aria-label="월"
+                value={selectedMonth}
+                onChange={(e) => {
+                  autoSelectWeek.current = true; // 월 변경 시에는 그 달의 진행 중인 주차를 선택
+                  setSelectedMonth(e.target.value);
+                }}
+                className={headerSelectClass}
+              >
+                {availableMonths.map(m => <option key={m} value={m}>{m}</option>)}
+              </select>
+              {/* 기록실은 화면 안에 주차 탭이 따로 있고, 전체량은 월 단위로 본다 */}
+              {activeTab !== 'analysis' && activeTab !== 'logistics' && (
+                <select
+                  aria-label="주차"
+                  value={selectedWeek}
+                  onChange={(e) => {
+                    autoSelectWeek.current = false;
+                    setSelectedWeek(e.target.value);
+                  }}
+                  className={headerSelectClass}
+                >
+                  {availableWeeks.map(w => <option key={w} value={w}>{w}</option>)}
+                </select>
+              )}
+              {lastSyncTime && <span className={`text-xs hidden sm:inline ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>{lastSyncTime} 업데이트</span>}
             </div>
+            )}
 
-            <div className="flex items-center gap-3 md:gap-6 self-end md:self-auto w-full md:w-auto justify-between md:justify-end">
+            <div className="flex items-center gap-2 md:gap-6 w-full md:w-auto justify-between md:justify-end">
               {/* Weather Widget (Small - Header) */}
               <div className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border border-white/10 shadow-sm ${isDarkMode ? 'bg-gray-800' : 'bg-white'}`}>
                 <div className="w-7 h-7 rounded-lg bg-[#059669]/10 flex items-center justify-center text-[#059669]">
                   {weather.condition === '맑음' ? <Sun size={14} /> : weather.condition === '비/눈' ? <CloudRain size={14} /> : <Cloud size={14} />}
                 </div>
                 <div className="flex flex-col">
-                  <span className="text-[10px] font-bold text-[#8E8E93] leading-none">제주</span>
+                  <span className="text-xs font-bold text-[#8E8E93] leading-none">제주</span>
                   <span className={`text-sm font-bold leading-none ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>{weather.temp}°</span>
                 </div>
               </div>
 
               {/* Vehicle Status */}
-              <div className={`flex items-center gap-3 px-4 py-2 rounded-2xl border border-white/10 shadow-sm ${isDarkMode ? 'bg-gray-800' : 'bg-white'}`}>
+              <div className={`flex items-center gap-3 px-3 md:px-4 py-2 rounded-2xl border border-white/10 shadow-sm ${isDarkMode ? 'bg-gray-800' : 'bg-white'}`}>
                 <div className="flex items-center gap-2">
                   <span className="w-2 h-2 bg-[#059669] rounded-full animate-pulse shadow-[0_0_10px_rgba(5,150,105,0.5)]"></span>
                   <span className={`text-xs font-bold tracking-wide whitespace-nowrap ${isDarkMode ? 'text-gray-300' : 'text-gray-600'}`}>815소 4465</span>
@@ -937,16 +965,40 @@ export default function App() {
               </div>
 
               {/* Controls */}
-              <div className="flex items-center gap-3 pl-2">
-                <button onClick={() => setIsDarkMode(!isDarkMode)} className={`p-3 rounded-full transition-all active:scale-95 ${isDarkMode ? 'bg-yellow-400 text-black' : 'bg-white text-gray-400 hover:text-gray-600 shadow-sm'}`}>
+              <div className="flex items-center gap-2 md:gap-3 md:pl-2">
+                <button aria-label={isDarkMode ? '밝은 화면으로 전환' : '어두운 화면으로 전환'} onClick={() => setIsDarkMode(!isDarkMode)} className={`p-3 rounded-full transition-all active:scale-95 ${isDarkMode ? 'bg-yellow-400 text-black' : 'bg-white text-gray-400 hover:text-gray-600 shadow-sm'}`}>
                   {isDarkMode ? <Sun size={20} /> : <Moon size={20} />}
                 </button>
-                <button onClick={() => syncWithSupabase(selectedYear, selectedMonth, selectedWeek)} disabled={isSyncing} className={`p-3 rounded-full hover:opacity-80 active:scale-95 transition-all ${isDarkMode ? 'bg-gray-800' : 'bg-[#059669] text-white shadow-lg shadow-emerald-200'}`}>
+                <button aria-label="데이터 새로고침" onClick={() => { syncWithSupabase(selectedYear, selectedMonth, selectedWeek); loadContacts(); }} disabled={isSyncing} className={`p-3 rounded-full hover:opacity-80 active:scale-95 transition-all ${isDarkMode ? 'bg-gray-800' : 'bg-[#059669] text-white shadow-lg shadow-emerald-500/20'}`}>
                   <RefreshCw size={20} className={`${isSyncing ? 'animate-spin' : ''}`} />
                 </button>
               </div>
             </div>
           </header>
+
+          {errorMessage && (
+            <div role="alert" className={`shrink-0 mb-4 md:mb-6 p-4 rounded-2xl border flex items-center justify-between gap-3 text-sm font-bold ${isDarkMode ? 'bg-red-500/10 border-red-500/30 text-red-300' : 'bg-red-50 border-red-200 text-red-700'}`}>
+              <span className="min-w-0 break-words">{errorMessage}</span>
+              <button
+                onClick={() => syncWithSupabase(selectedYear, selectedMonth, selectedWeek)}
+                className="shrink-0 min-h-[44px] px-4 rounded-xl bg-red-600 text-white font-black"
+              >
+                다시 시도
+              </button>
+            </div>
+          )}
+
+          {activeTab === 'home' && isViewingOtherPeriod && (
+            <div className={`shrink-0 mb-4 md:mb-6 p-3 pl-4 rounded-2xl border flex items-center justify-between gap-3 text-sm font-bold ${isDarkMode ? 'bg-amber-500/10 border-amber-500/30 text-amber-300' : 'bg-amber-50 border-amber-200 text-amber-800'}`}>
+              <span>진행 중인 주차가 아닌 {selectedMonth} {selectedWeek}를 보고 있습니다.</span>
+              <button
+                onClick={goToActiveWeek}
+                className="shrink-0 min-h-[44px] px-4 rounded-xl bg-amber-500 text-black font-black"
+              >
+                진행 중 주차로
+              </button>
+            </div>
+          )}
 
           {/* Main Content Sections with Animations */}
           <AnimatePresence mode="wait">
@@ -957,19 +1009,19 @@ export default function App() {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -20 }}
                 transition={{ duration: 0.4, ease: "easeOut" }}
-                className="flex flex-col gap-6 flex-1 min-h-0"
+                className="flex flex-col gap-4 md:gap-6 flex-1"
               >
                 {/* Progress Bar Card (Count based) */}
-                <div className={`shrink-0 backdrop-blur-xl border shadow-sm rounded-[32px] px-6 py-5 flex items-center gap-6 glass`}>
+                <div className={`shrink-0 backdrop-blur-xl border shadow-sm rounded-[28px] px-5 py-4 flex items-center gap-5 glass`}>
                   <div className="flex-1">
                     <div className="flex justify-between items-center mb-2">
-                      <span className={`text-sm font-bold ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>수거 진행률</span>
-                      <span className="text-sm font-bold text-[#059669]">{Math.round((completedLocations.length / ((completedLocations.length + pendingLocations.length) || 1)) * 100)}%</span>
+                      <span className={`text-sm font-bold ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>{selectedWeek} 수거 진행률</span>
+                      <span className="text-sm font-bold text-[#059669]">{completedLocations.length}/{weekLocations.length}곳 · {progress}%</span>
                     </div>
                     <div className="w-full h-3 bg-emerald-50 dark:bg-emerald-950/30 rounded-full overflow-hidden">
                       <motion.div 
                         initial={{ width: 0 }}
-                        animate={{ width: `${Math.round((completedLocations.length / ((completedLocations.length + pendingLocations.length) || 1)) * 100)}%` }}
+                        animate={{ width: `${progress}%` }}
                         transition={{ duration: 1, ease: "circOut" }}
                         className="h-full bg-[#059669] rounded-full shadow-[0_0_12px_rgba(5,150,105,0.4)]"
                       />
@@ -981,22 +1033,22 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 flex-1 min-h-[400px]">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 md:gap-6">
                   {/* Left Column - Next Destination */}
-                  <section className="col-span-1 lg:col-span-8 h-full">
+                  <section className="col-span-1 lg:col-span-8 min-w-0">
                     <NextDestination 
                       location={nextLocation} 
-                      onRecordClick={(storeName, forceCategory) => {
-                        setTargetStore(storeName || "");
-                        setForcedCategory(forceCategory);
-                        setIsInputModalOpen(true);
-                      }} 
+                      weekLabel={selectedWeek}
+                      hasStores={weekLocations.length > 0}
+                      isLoading={isSyncing}
+                      contact={nextLocation && findContact(storeContacts, nextLocation.name)}
+                      onRecordClick={openRecordModal} 
                       isDarkMode={isDarkMode} 
                     />
                   </section>
 
                   {/* Right Column - Weather */}
-                  <section className="col-span-1 lg:col-span-4 h-full">
+                  <section className="col-span-1 lg:col-span-4 min-w-0">
                     <RightColumn 
                       weather={weather} 
                       forecast={forecast}
@@ -1019,14 +1071,16 @@ export default function App() {
                 <AnalysisView 
                   locations={cafeLocations} 
                   weeklyTotals={weeklyTotals} 
+                  selectedWeek={selectedWeek}
                   availableYears={availableYears}
                   selectedYear={selectedYear}
                   availableMonths={availableMonths} 
                   selectedMonth={selectedMonth} 
                   syncWithGoogleSheet={(y, m) => {
+                    if (y === selectedYear && m === selectedMonth) return;
+                    autoSelectWeek.current = true;
                     setSelectedYear(y);
                     setSelectedMonth(m);
-                    syncWithSupabase(y, m, selectedWeek);
                   }} 
                   isDarkMode={isDarkMode} 
                 />
@@ -1045,109 +1099,21 @@ export default function App() {
               </motion.div>
             )}
 
-            {activeTab === 'jeju_milk' && (
-              <motion.div 
-                key="jeju_milk"
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -20 }}
-                className="flex flex-col gap-6 max-w-4xl mx-auto w-full pt-6 pb-20"
+            {activeTab === 'stores' && (
+              <motion.div
+                key="stores"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
               >
-                <div className="flex flex-col items-center text-center">
-                  <div className="w-20 h-20 bg-blue-500/10 rounded-[28px] flex items-center justify-center text-blue-500 mb-6 border border-blue-500/20 shadow-xl shadow-blue-500/10">
-                    <Milk size={40} />
-                  </div>
-                  <h2 className={`text-[36px] font-black mb-3 tracking-tighter ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>목장 데이터</h2>
-                  <p className={`text-base font-medium max-w-lg leading-relaxed mb-10 ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
-                    목장용 커피박의 부숙(발효) 과정을 관리하고 심도, 온도, 습도를 기록합니다.
-                  </p>
-                  
-                  {/* 진행 상태 카드 */}
-                  <div className="w-full mb-8">
-                    <div className={`p-6 rounded-[32px] border ${isDarkMode ? 'bg-white/5 border-white/10' : 'bg-blue-50/50 border-blue-100 shadow-sm'}`}>
-                      <p className="text-[10px] font-black text-blue-500 uppercase tracking-widest mb-1.5">진행 상태</p>
-                      <p className={`text-xl font-black text-blue-600`}>{ranchLogs.length > 0 ? `기록 진행 중 (${ranchLogs.length}건 완료)` : '기록 대기 중'}</p>
-                    </div>
-                  </div>
-
-                  <motion.button 
-                    whileHover={{ scale: 1.02, y: -2 }}
-                    whileTap={{ scale: 0.98 }}
-                    onClick={() => {
-                      setTargetStore('다원목장');
-                      setForcedCategory('목장 데이터');
-                      setIsInputModalOpen(true);
-                    }}
-                    className="w-full bg-blue-600 text-white py-6 rounded-[32px] font-black text-xl shadow-xl shadow-blue-500/30 flex items-center justify-center gap-3 transition-all mb-8"
-                  >
-                    <PenTool className="w-6 h-6" />
-                    새 목장 데이터 기록하기
-                  </motion.button>
-
-                  {/* 주차별 기록 목록 */}
-                  {ranchLogs.length > 0 && (
-                    <div className="w-full space-y-4">
-                      <div className="flex items-center justify-between px-2 mb-2">
-                        <h3 className={`text-lg font-black ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>목장 기록 내역</h3>
-                        <span className="text-[11px] font-bold text-blue-500 bg-blue-500/10 px-3 py-1 rounded-full">{ranchLogs.length}건</span>
-                      </div>
-                      <div className="grid grid-cols-1 gap-4">
-                        {ranchLogs.map((l, i) => (
-                          <motion.div
-                            key={l.id}
-                            initial={{ opacity: 0, y: 10 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            transition={{ delay: i * 0.05 }}
-                            className={`rounded-[28px] border overflow-hidden glass ${isDarkMode ? 'border-white/5' : 'border-blue-100 shadow-sm'}`}
-                          >
-                            {/* 헤더 */}
-                            <div className={`flex items-center justify-between px-6 py-4 ${isDarkMode ? 'bg-blue-500/10' : 'bg-blue-50'}`}>
-                              <div className="flex items-center gap-3">
-                                <span className="text-blue-500 font-black text-[15px]">{l.weekLabel}</span>
-                                <span className={`text-[11px] font-bold ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>{l.date}</span>
-                              </div>
-                              <div className="flex items-baseline gap-1">
-                                <span className="text-blue-500 font-black text-xl">{l.weight}</span>
-                                <span className="text-[10px] font-black text-gray-400">kg 수거</span>
-                              </div>
-                            </div>
-                            {/* 상세 데이터 */}
-                            <div className="px-6 py-4 grid grid-cols-2 gap-3">
-                              {l.depth && <div className="flex items-center gap-2">
-                                <span className={`text-[11px] font-black uppercase tracking-wider ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>심도</span>
-                                <span className={`text-[14px] font-black text-blue-500`}>{l.depth}<span className="text-[10px] ml-0.5">cm</span></span>
-                              </div>}
-                              {l.temp && <div className="flex items-center gap-2">
-                                <span className={`text-[11px] font-black uppercase tracking-wider ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>심도온도</span>
-                                <span className={`text-[14px] font-black text-blue-500`}>{l.temp}<span className="text-[10px] ml-0.5">°C</span></span>
-                              </div>}
-                              {l.workingTime && <div className="flex items-center gap-2">
-                                <span className={`text-[11px] font-black uppercase tracking-wider ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>외부온도</span>
-                                <span className={`text-[14px] font-black text-blue-500`}>{l.workingTime}<span className="text-[10px] ml-0.5">°C</span></span>
-                              </div>}
-                              {l.humidity && <div className="flex items-center gap-2">
-                                <span className={`text-[11px] font-black uppercase tracking-wider ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>외부습도</span>
-                                <span className={`text-[14px] font-black text-blue-500`}>{l.humidity}<span className="text-[10px] ml-0.5">%</span></span>
-                              </div>}
-                              {l.moisture && <div className="flex items-center gap-2">
-                                <span className={`text-[11px] font-black uppercase tracking-wider ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>함수율</span>
-                                <span className={`text-[14px] font-black text-blue-500`}>{l.moisture}<span className="text-[10px] ml-0.5">%</span></span>
-                              </div>}
-                              {l.mixture && <div className="col-span-2 flex items-start gap-2">
-                                <span className={`text-[11px] font-black uppercase tracking-wider mt-0.5 ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>진행내용</span>
-                                <span className={`text-[13px] font-bold ${isDarkMode ? 'text-gray-200' : 'text-gray-700'}`}>{l.mixture}</span>
-                              </div>}
-                              {l.memo && <div className="col-span-2 flex items-start gap-2">
-                                <span className={`text-[11px] font-black uppercase tracking-wider mt-0.5 ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>특이사항</span>
-                                <span className={`text-[13px] font-bold ${isDarkMode ? 'text-gray-200' : 'text-gray-700'}`}>{l.memo}</span>
-                              </div>}
-                            </div>
-                          </motion.div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
+                <StoresView
+                  stores={storeContacts}
+                  isLoading={isLoadingContacts}
+                  error={contactsError}
+                  onRetry={loadContacts}
+                  collectionStoreNames={weekLocations.map(l => l.name)}
+                  isDarkMode={isDarkMode}
+                />
               </motion.div>
             )}
 
@@ -1170,6 +1136,7 @@ export default function App() {
                   isDarkMode={isDarkMode} 
                   selectedYear={selectedYear}
                   selectedMonth={selectedMonth}
+                  initialWeek={selectedWeek}
                   onRefresh={async () => {
                     await syncWithSupabase(selectedYear, selectedMonth, selectedWeek);
                   }}
@@ -1180,26 +1147,22 @@ export default function App() {
         </div>
       </main>
 
+      <BottomNav activeTab={activeTab} setActiveTab={setActiveTab} isDarkMode={isDarkMode} />
+
       {/* Input Modal */}
       <AnimatePresence>
         {isInputModalOpen && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm overflow-y-auto">
+          <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center sm:p-4 bg-black/60 backdrop-blur-sm">
             <motion.div 
-              initial={{ opacity: 0, scale: 0.9, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.9, y: 20 }}
-              className="relative w-full max-w-[500px]"
+              role="dialog"
+              aria-modal="true"
+              aria-label={editingRecord ? '기록 수정' : '기록 등록'}
+              initial={{ opacity: 0, y: 40 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 40 }}
+              transition={{ duration: 0.2 }}
+              className="w-full sm:max-w-[500px]"
             >
-              <button 
-                onClick={() => {
-                  setIsInputModalOpen(false);
-                  setEditingRecord(null);
-                  setForcedCategory(undefined);
-                }}
-                className={`absolute top-6 right-6 p-2 rounded-full z-10 transition-colors ${isDarkMode ? 'bg-white/10 text-white hover:bg-white/20' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}`}
-              >
-                <X size={20} />
-              </button>
               <DataInputView 
                 locations={locations}
                 availableYears={availableYears}
@@ -1210,9 +1173,10 @@ export default function App() {
                 selectedWeek={selectedWeek}
                 initialStoreName={targetStore} 
                 editRecord={editingRecord}
-                forceCategory={forcedCategory}
-                ranches={RANCHES}
-                logs={logs}
+                onClose={() => {
+                  setIsInputModalOpen(false);
+                  setEditingRecord(null);
+                }}
                 onSuccess={(year, month, week, storeName, weight, date, time) => {
                   const newSubmissions = {
                     ...submissionsRef.current,
@@ -1223,9 +1187,12 @@ export default function App() {
                   
                   setIsInputModalOpen(false);
                   setEditingRecord(null);
-                  setForcedCategory(undefined);
                   setIsSuccessModalOpen(true);
                   
+                  // 방금 기록한 주차를 그대로 유지
+                  autoSelectWeek.current = false;
+                  loadedPeriodKey.current = '';
+                  savePeriod({ year, month, week });
                   setSelectedYear(year);
                   setSelectedMonth(month);
                   setSelectedWeek(week);

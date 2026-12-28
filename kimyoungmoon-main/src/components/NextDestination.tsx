@@ -1,30 +1,40 @@
-import { MapPin, PlusCircle, Navigation, Phone, FileText, History } from 'lucide-react';
+import { MapPin, PlusCircle, Navigation, FileText, History, Check, RefreshCw, Phone } from 'lucide-react';
+import { mapHref, telHref, type StoreContact } from '../utils/storeDirectory';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
-import { motion } from 'motion/react';
 
 interface NextDestinationProps {
   location: any;
+  contact?: StoreContact;
+  weekLabel: string;
+  hasStores: boolean;
+  isLoading: boolean;
   onRecordClick: (storeName?: string, forceCategory?: string) => void;
   isDarkMode: boolean;
 }
 
-export default function NextDestination({ location, onRecordClick, isDarkMode }: NextDestinationProps) {
+export default function NextDestination({ location, contact, weekLabel, hasStores, isLoading, onRecordClick, isDarkMode }: NextDestinationProps) {
   if (!location) {
+    // 데이터가 아직 없을 때 "수거 완료"로 보이지 않도록 구분
+    const Icon = hasStores ? Check : RefreshCw;
+    const title = hasStores ? `${weekLabel} 수거 완료!` : isLoading ? '불러오는 중…' : '표시할 매장이 없습니다';
+    const message = hasStores
+      ? '이번 주차의 모든 매장이 기록되었습니다.'
+      : isLoading ? '구글 시트에서 매장 목록을 가져오고 있습니다.' : '연도와 월을 확인하거나 새로고침해 주세요.';
     return (
-      <motion.div 
-        initial={{ opacity: 0, scale: 0.9 }}
-        animate={{ opacity: 1, scale: 1 }}
-        className={`glass rounded-[32px] md:rounded-[40px] p-6 md:p-10 relative overflow-hidden flex flex-col items-center justify-center text-center h-full min-h-[300px] md:min-h-[400px] shadow-2xl shadow-emerald-500/10`}
-      >
-        <div className="bg-emerald-100 dark:bg-emerald-900/30 p-4 md:p-6 rounded-full mb-4 md:mb-6 shadow-inner">
-          <PlusCircle className="w-10 h-10 md:w-12 md:h-12 text-emerald-600" />
+      <div className="glass rounded-[32px] p-6 md:p-10 flex flex-col items-center justify-center text-center min-h-[300px] md:min-h-[400px]">
+        <div className="bg-emerald-500/10 p-5 rounded-full mb-5">
+          <Icon className={`w-10 h-10 text-emerald-500 ${!hasStores && isLoading ? 'animate-spin' : ''}`} />
         </div>
-        <h2 className={`text-2xl md:text-3xl font-extrabold mb-2 ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>모든 수거 완료!</h2>
-        <p className={`text-sm md:text-base ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>오늘 예정된 모든 매장의 수거가 완료되었습니다.</p>
-        <p className={`mt-4 text-xs font-bold ${isDarkMode ? 'text-emerald-500/60' : 'text-emerald-600/60'}`}>최종 목장 작업은 좌측 서비스 메뉴의 '제주우유' 탭에서 진행해주세요.</p>
-      </motion.div>
+        <h2 className={`text-2xl md:text-3xl font-extrabold mb-2 ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>{title}</h2>
+        <p className={`text-sm md:text-base ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>{message}</p>
+      </div>
     );
   }
+
+  // 현장에서는 담당자에게 먼저 전화하고, 담당자 번호가 없으면 대표자에게 연결
+  const phone = contact?.managerPhone || contact?.ownerPhone;
+  const phoneOwner = contact?.managerPhone ? '담당자' : '대표자';
+  const subActionClass = `min-h-[52px] md:min-h-[60px] px-4 rounded-2xl font-bold flex items-center justify-center gap-2 border transition-all active:scale-95 ${isDarkMode ? 'bg-white/5 text-white border-white/10 hover:bg-white/10' : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'}`;
 
   // 실제 데이터 기반 이력 (history prop이 없을 경우 mock 데이터 유지)
   const historyData = location.history || [
@@ -41,7 +51,7 @@ export default function NextDestination({ location, onRecordClick, isDarkMode }:
         <div className="relative z-10 flex-1 flex flex-col">
           {/* Header Section */}
           <div className="flex items-center gap-2 mb-4">
-            <span className="text-emerald-500 text-sm font-bold">• {location.id}번 경로</span>
+            <span className="text-emerald-500 text-sm font-bold">• {location.id}번 경로 · {weekLabel}</span>
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
           </div>
 
@@ -50,7 +60,7 @@ export default function NextDestination({ location, onRecordClick, isDarkMode }:
             <div className="flex items-center gap-3 flex-wrap">
               <p className={`text-sm md:text-base flex items-center gap-2 font-medium ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
                 <MapPin className="w-4 h-4 text-emerald-500 shrink-0" />
-                제주시 지역
+                {contact?.address || '제주시 지역'}
               </p>
               {location.joinDate && (
                 <span className="text-xs font-bold text-emerald-500 bg-emerald-500/10 px-2 py-0.5 rounded-full">
@@ -65,18 +75,18 @@ export default function NextDestination({ location, onRecordClick, isDarkMode }:
             </div>
           </div>
 
-          {/* Grid Layout for Tablet/Desktop */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6 mb-6 flex-1">
+          {/* 휴대폰에서는 기록 버튼이 첫 화면에 보이도록 상세 정보보다 위에 둔다 */}
+          <div className="order-last md:order-none grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6 md:mb-6 flex-1">
             {/* Left: Status & Memo */}
             <div className="space-y-4 flex flex-col">
                {/* Status Cards Row */}
                <div className="grid grid-cols-2 gap-3">
                   <div className={`p-4 rounded-2xl border transition-colors ${isDarkMode ? 'bg-white/5 border-white/10 hover:bg-white/10' : 'bg-gray-50 border-gray-100 hover:bg-white'}`}>
-                    <p className={`text-[10px] font-bold uppercase mb-1 ${isDarkMode ? 'text-gray-400' : 'text-gray-400'}`}>수거 주기</p>
+                    <p className={`text-xs font-bold uppercase mb-1 ${isDarkMode ? 'text-gray-400' : 'text-gray-400'}`}>수거 주기</p>
                     <p className={`text-base font-bold ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>주간</p>
                   </div>
                   <div className={`p-4 rounded-2xl border transition-colors ${isDarkMode ? 'bg-emerald-500/10 border-emerald-500/20' : 'bg-emerald-50 border-emerald-100'}`}>
-                    <p className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase mb-1">상태</p>
+                    <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400 uppercase mb-1">상태</p>
                     <div className="flex items-center gap-2 text-[#059669]">
                       <span className="w-2 h-2 rounded-full bg-[#059669] animate-pulse"></span>
                       <span className="text-base font-bold whitespace-nowrap">대기중</span>
@@ -148,7 +158,7 @@ export default function NextDestination({ location, onRecordClick, isDarkMode }:
               </div>
 
               <div className="pt-3 border-t border-emerald-500/10 flex justify-between items-center bg-white/5 dark:bg-transparent -mx-5 px-5 py-2 mt-2">
-                <span className={`text-[10px] font-bold ${isDarkMode ? 'text-gray-500' : 'text-gray-400'} uppercase tracking-widest`}>이번달 누적 수거량</span>
+                <span className={`text-xs font-bold ${isDarkMode ? 'text-gray-500' : 'text-gray-400'} uppercase tracking-widest`}>이번달 누적 수거량</span>
                 <span className={`text-sm font-black ${isDarkMode ? 'text-emerald-400' : 'text-emerald-600'}`}>
                   {location.total || 0} kg
                 </span>
@@ -157,30 +167,29 @@ export default function NextDestination({ location, onRecordClick, isDarkMode }:
           </div>
 
           {/* Action Buttons */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-auto">
-            <motion.button 
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
+          <div className="grid grid-cols-2 md:flex gap-3 mb-6 md:mb-0 md:mt-auto">
+            <button 
               onClick={() => onRecordClick(location.name)}
-              className="sm:col-span-2 bg-[#059669] text-white px-6 py-4 rounded-2xl font-black flex items-center justify-center gap-2 hover:bg-[#047857] transition-all shadow-xl shadow-emerald-500/20 active:scale-95 text-xl tracking-tight"
+              className="col-span-2 md:flex-1 min-h-[60px] bg-[#059669] text-white px-4 rounded-2xl font-black flex items-center justify-center gap-2 hover:bg-[#047857] transition-all shadow-xl shadow-emerald-500/20 active:scale-95 text-lg md:text-xl tracking-tight"
             >
               <PlusCircle className="w-6 h-6" />
               수거 기록하기
-            </motion.button>
-            <div className="grid grid-cols-2 gap-3">
-              <motion.button 
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.95 }}
-                className={`px-4 py-4 rounded-2xl font-bold flex items-center justify-center gap-2 border transition-all active:scale-95 ${isDarkMode ? 'bg-white/5 text-white border-white/10 hover:bg-white/10' : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'}`}>
-                <Navigation className="w-6 h-6 text-emerald-500" />
-              </motion.button>
-              <motion.button 
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.95 }}
-                className={`px-4 py-4 rounded-2xl font-bold flex items-center justify-center gap-2 border transition-all active:scale-95 ${isDarkMode ? 'bg-white/5 text-white border-white/10 hover:bg-white/10' : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'}`}>
-                <Phone className="w-6 h-6 text-emerald-500" />
-              </motion.button>
-            </div>
+            </button>
+            <a
+              href={mapHref(location.name, contact?.address)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`${subActionClass} ${phone ? '' : 'col-span-2'}`}
+            >
+              <Navigation className="w-5 h-5 text-emerald-500" />
+              지도
+            </a>
+            {phone && (
+              <a href={telHref(phone)} aria-label={`${location.name} ${phoneOwner}에게 전화`} className={subActionClass}>
+                <Phone className="w-5 h-5 text-emerald-500" />
+                {phoneOwner} 전화
+              </a>
+            )}
           </div>
         </div>
       </div>

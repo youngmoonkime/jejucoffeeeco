@@ -19,9 +19,9 @@ export default function RightColumn({ weather, forecast, completedRoutes, isDark
   };
 
   return (
-    <aside className="col-span-12 lg:col-span-4 h-full flex flex-col">
+    <aside className="h-full flex flex-col">
       {/* Weather Card */}
-      <div className={`glass rounded-[32px] p-8 flex flex-col justify-between relative overflow-hidden h-full shadow-2xl shadow-emerald-500/5`}>
+      <div className={`glass rounded-[32px] flex-1 p-6 md:p-8 flex flex-col relative overflow-hidden shadow-2xl shadow-emerald-500/5`}>
         {/* Background decoration */}
         <div className="absolute -right-10 -top-10 w-40 h-40 bg-emerald-500/10 rounded-full blur-3xl opacity-50"></div>
         
@@ -40,7 +40,7 @@ export default function RightColumn({ weather, forecast, completedRoutes, isDark
 
         {/* Hourly Forecast */}
         <div className="mb-8 relative z-10">
-          <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-6 border-b border-gray-100 dark:border-white/5 pb-2">시간대별 예보</p>
+          <p className="text-xs font-black text-gray-400 uppercase tracking-widest mb-6 border-b border-gray-100 dark:border-white/5 pb-2">시간대별 예보</p>
           <div className="flex justify-between items-center px-1">
             {forecast.map((item, idx) => (
               <motion.div 
@@ -48,7 +48,7 @@ export default function RightColumn({ weather, forecast, completedRoutes, isDark
                 whileHover={{ y: -5 }}
                 className="flex flex-col items-center gap-3"
               >
-                <span className="text-[11px] text-gray-400 font-bold">{item.time}</span>
+                <span className="text-xs text-gray-400 font-bold">{item.time}</span>
                 <div className={`p-2.5 rounded-2xl ${isDarkMode ? 'bg-white/5 shadow-inner' : 'bg-gray-50/80 shadow-sm'}`}>
                   {getIcon(item.condition)}
                 </div>
@@ -63,23 +63,23 @@ export default function RightColumn({ weather, forecast, completedRoutes, isDark
             <div className={`p-3.5 rounded-2xl border transition-all ${isDarkMode ? 'bg-white/5 border-white/10 hover:bg-white/10' : 'bg-gray-50 border-gray-100 hover:bg-white shadow-sm'}`}>
                 <div className="flex items-center gap-2 text-gray-400 mb-2">
                     <Wind className="w-4 h-4 text-emerald-500" />
-                    <span className="text-[9px] font-bold uppercase tracking-wider">풍속</span>
+                    <span className="text-xs font-bold uppercase tracking-wider">풍속</span>
                 </div>
-                <p className={`text-sm font-black ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>{weather.windSpeed}<span className="text-[10px] text-gray-400 font-medium ml-0.5">m/s</span></p>
+                <p className={`text-sm font-black ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>{weather.windSpeed}<span className="text-xs text-gray-400 font-medium ml-0.5">m/s</span></p>
             </div>
             <div className={`p-3.5 rounded-2xl border transition-all ${isDarkMode ? 'bg-white/5 border-white/10 hover:bg-white/10' : 'bg-gray-50 border-gray-100 hover:bg-white shadow-sm'}`}>
                 <div className="flex items-center gap-2 text-gray-400 mb-2">
                     <Droplets className="w-4 h-4 text-sky-500" />
-                    <span className="text-[9px] font-bold uppercase tracking-wider">습도</span>
+                    <span className="text-xs font-bold uppercase tracking-wider">습도</span>
                 </div>
-                <p className={`text-sm font-black ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>{weather.humidity}<span className="text-[10px] text-gray-400 font-medium ml-0.5">%</span></p>
+                <p className={`text-sm font-black ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>{weather.humidity}<span className="text-xs text-gray-400 font-medium ml-0.5">%</span></p>
             </div>
             <div className={`p-3.5 rounded-2xl border transition-all ${isDarkMode ? 'bg-white/5 border-white/10 hover:bg-white/10' : 'bg-gray-50 border-gray-100 hover:bg-white shadow-sm'}`}>
                 <div className="flex items-center gap-2 text-gray-400 mb-2">
                     <CloudRain className="w-4 h-4 text-blue-500" />
-                    <span className="text-[9px] font-black uppercase tracking-wider">강수</span>
+                    <span className="text-xs font-black uppercase tracking-wider">강수</span>
                 </div>
-                <p className={`text-sm font-black ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>{weather.rain}<span className="text-[10px] text-gray-400 font-medium ml-0.5">mm</span></p>
+                <p className={`text-sm font-black ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>{weather.rain}<span className="text-xs text-gray-400 font-medium ml-0.5">mm</span></p>
             </div>
         </div>
       </div>

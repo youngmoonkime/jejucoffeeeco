@@ -11,10 +11,12 @@ interface LogisticsViewProps {
   isDarkMode: boolean;
   selectedYear: string;
   selectedMonth: string;
+  /** 처음 열었을 때 선택할 주차 (현재 작업 중인 주차) */
+  initialWeek: string;
   onRefresh: () => Promise<void>;
 }
 
-export default function LogisticsView({ logs, searchTerm, setSearchTerm, onEdit, isDarkMode, selectedYear, selectedMonth, onRefresh }: LogisticsViewProps) {
+export default function LogisticsView({ logs, searchTerm, setSearchTerm, onEdit, isDarkMode, selectedYear, selectedMonth, initialWeek, onRefresh }: LogisticsViewProps) {
   const availableWeeks = useMemo(() => { 
     const weeks = [...new Set(logs.map(l => l.weekLabel || l.date))]; 
     return weeks.sort((a, b) => parseInt(a) - parseInt(b)); 
@@ -38,9 +40,10 @@ export default function LogisticsView({ logs, searchTerm, setSearchTerm, onEdit,
   
   useEffect(() => { 
     if (availableWeeks.length > 0 && (!selectedWeek || !availableWeeks.includes(selectedWeek))) {
-      setSelectedWeek(availableWeeks[0]); 
+      // 작업 중인 주차에 기록이 아직 없으면 가장 최근 기록 주차를 보여줌
+      setSelectedWeek(availableWeeks.includes(initialWeek) ? initialWeek : availableWeeks[availableWeeks.length - 1]); 
     }
-  }, [availableWeeks, selectedWeek]);
+  }, [availableWeeks, selectedWeek, initialWeek]);
   
   const weekLogs = useMemo(() => {
     return logs.filter(l => 
@@ -273,10 +276,10 @@ export default function LogisticsView({ logs, searchTerm, setSearchTerm, onEdit,
   }, [weekLogs, searchTerm]);
   
   return (
-    <div className="max-w-[900px] mx-auto space-y-8 pb-20">
-      <div className="flex flex-col md:flex-row justify-between items-end gap-6">
+    <div className="max-w-[900px] mx-auto space-y-4 md:space-y-8">
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4 md:gap-6">
         <div>
-          <h2 className={`text-[36px] font-black tracking-tighter ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>기록실</h2>
+          <h2 className={`text-[28px] md:text-[36px] font-black tracking-tighter ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>기록실</h2>
           <p className="text-[#8E8E93] font-medium flex items-center gap-2">
             <Calendar size={14} className="text-emerald-500" /> 
             과거 수거 내역을 확인하고 검색합니다.
@@ -286,6 +289,7 @@ export default function LogisticsView({ logs, searchTerm, setSearchTerm, onEdit,
           <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-[#8E8E93] group-focus-within:text-emerald-500 transition-colors" size={18} />
           <input 
             type="text" 
+            aria-label="지점명 검색"
             placeholder="지점명으로 검색..." 
             value={searchTerm} 
             onChange={e => setSearchTerm(e.target.value)} 
@@ -302,7 +306,7 @@ export default function LogisticsView({ logs, searchTerm, setSearchTerm, onEdit,
               whileHover={{ y: -2 }}
               whileTap={{ scale: 0.95 }}
               onClick={() => setSelectedWeek(w)} 
-              className={`px-6 py-3 text-[14px] font-black rounded-2xl transition-all whitespace-nowrap ${selectedWeek === w ? 'bg-[#059669] text-white shadow-xl shadow-emerald-500/30' : 'glass text-[#8E8E93] hover:text-[#1D1D1F] dark:hover:text-white'}`}
+              className={`px-6 py-3 text-[14px] min-h-[44px] font-black rounded-2xl transition-all whitespace-nowrap ${selectedWeek === w ? 'bg-[#059669] text-white shadow-xl shadow-emerald-500/30' : 'glass text-[#8E8E93] hover:text-[#1D1D1F] dark:hover:text-white'}`}
             >
               {w}
             </motion.button>
@@ -340,18 +344,20 @@ export default function LogisticsView({ logs, searchTerm, setSearchTerm, onEdit,
               >
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div className={`p-5 rounded-2xl border flex flex-col justify-between ${isDarkMode ? 'bg-white/5 border-white/5' : 'bg-gray-50 border-gray-100'}`}>
-                    <span className="text-[11px] font-black text-[#8E8E93] uppercase tracking-wider">기록실 총 합계량</span>
+                    <span className="text-xs font-black text-[#8E8E93] uppercase tracking-wider">기록실 총 합계량</span>
                     <p className="text-2xl font-black text-[#059669] mt-2 leading-none">
                       {currentTotalSum.toFixed(1)} <span className="text-xs font-bold text-gray-500">kg</span>
                     </p>
-                    <p className="text-[10px] text-gray-400 font-bold mt-2">보정 대상(10kg 이상): {activeSum.toFixed(1)}kg ({activeLogsToAdjust.length}곳)</p>
+                    <p className="text-xs text-gray-400 font-bold mt-2">보정 대상(10kg 이상): {activeSum.toFixed(1)}kg ({activeLogsToAdjust.length}곳)</p>
                   </div>
 
                   <div className={`p-5 rounded-2xl border flex flex-col justify-between ${isDarkMode ? 'bg-white/5 border-white/5' : 'bg-gray-50 border-gray-100'}`}>
-                    <span className="text-[11px] font-black text-[#8E8E93] uppercase tracking-wider">실제 차량 계근값 (B)</span>
+                    <span className="text-xs font-black text-[#8E8E93] uppercase tracking-wider">실제 차량 계근값 (B)</span>
                     <div className="flex items-center gap-2 mt-2">
                       <input 
                         type="number" 
+                        inputMode="decimal"
+                        aria-label="실제 차량 계근값 (kg)"
                         step="0.1" 
                         placeholder="0.0"
                         value={actualWeightInput} 
@@ -361,15 +367,15 @@ export default function LogisticsView({ logs, searchTerm, setSearchTerm, onEdit,
                       />
                       <span className="text-sm font-bold text-gray-500">kg</span>
                     </div>
-                    <p className="text-[10px] text-gray-400 font-bold mt-2">계량 증명서의 최종 실중량</p>
+                    <p className="text-xs text-gray-400 font-bold mt-2">계량 증명서의 최종 실중량</p>
                   </div>
 
                   <div className={`p-5 rounded-2xl border flex flex-col justify-between ${isDarkMode ? 'bg-white/5 border-white/5' : 'bg-gray-50 border-gray-100'}`}>
-                    <span className="text-[11px] font-black text-[#8E8E93] uppercase tracking-wider">보정 비율 (대상 배분 비율)</span>
+                    <span className="text-xs font-black text-[#8E8E93] uppercase tracking-wider">보정 비율 (대상 배분 비율)</span>
                     <p className={`text-2xl font-black mt-2 leading-none ${ratio === 1 ? 'text-[#8E8E93]' : 'text-blue-500'}`}>
                       x{ratio.toFixed(4)}
                     </p>
-                    <p className="text-[10px] text-gray-400 font-bold mt-2">
+                    <p className="text-xs text-gray-400 font-bold mt-2">
                       오차: {(actualWeightVal - currentTotalSum).toFixed(1)} kg
                     </p>
                   </div>
@@ -377,7 +383,7 @@ export default function LogisticsView({ logs, searchTerm, setSearchTerm, onEdit,
 
                 {adjustedPreview.length > 0 && (
                   <div className="space-y-3">
-                    <span className="text-[11px] font-black text-[#8E8E93] uppercase tracking-wider">보정 예정 중량 미리보기</span>
+                    <span className="text-xs font-black text-[#8E8E93] uppercase tracking-wider">보정 예정 중량 미리보기</span>
                     <div className={`border rounded-2xl overflow-hidden max-h-48 overflow-y-auto ${isDarkMode ? 'border-white/5 bg-white/5' : 'border-gray-100 bg-gray-50/50'}`}>
                       <table className="w-full text-left border-collapse text-xs table-fixed">
                         <thead>
@@ -420,7 +426,7 @@ export default function LogisticsView({ logs, searchTerm, setSearchTerm, onEdit,
                         style={{ width: `${(adjustmentProgress / (totalToAdjust || 1)) * 100}%` }}
                       />
                     </div>
-                    <p className="text-[10px] text-gray-400 text-center font-medium">API 연동 속도 유지를 위해 순차 전송하고 있습니다. 창을 닫지 마세요.</p>
+                    <p className="text-xs text-gray-400 text-center font-medium">API 연동 속도 유지를 위해 순차 전송하고 있습니다. 창을 닫지 마세요.</p>
                   </div>
                 )}
 
@@ -486,36 +492,14 @@ export default function LogisticsView({ logs, searchTerm, setSearchTerm, onEdit,
                           <span className={`font-bold text-[13px] ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>{l.time}</span>
                         </div>
                         <div className="flex items-center gap-1.5 text-emerald-500">
-                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider ${l.category === '목장 데이터' ? 'bg-blue-500/20 text-blue-400' : 'bg-emerald-500/20 text-emerald-400'}`}>
+                          <span className={`px-2 py-0.5 rounded-md text-xs font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-400`}>
                             {l.category}
                           </span>
                         </div>
-                        {l.category === '목장 데이터' && (
-                          <>
-                            {l.depth !== undefined && l.depth !== '' && (
-                              <div className="flex items-center gap-1 text-gray-400">
-                                <span className="text-[11px] font-bold">심도:</span>
-                                <span className="text-[11px] font-medium">{l.depth}cm</span>
-                              </div>
-                            )}
-                            {l.temp !== undefined && l.temp !== '' && (
-                              <div className="flex items-center gap-1 text-gray-400">
-                                <span className="text-[11px] font-bold">온도:</span>
-                                <span className="text-[11px] font-medium">{l.temp}°C</span>
-                              </div>
-                            )}
-                            {l.humidity !== undefined && l.humidity !== '' && (
-                              <div className="flex items-center gap-1 text-gray-400">
-                                <span className="text-[11px] font-bold">습도:</span>
-                                <span className="text-[11px] font-medium">{l.humidity}%</span>
-                              </div>
-                            )}
-                          </>
-                        )}
                       </div>
                       {l.memo && l.memo.trim() !== '' && (
                         <div className={`mt-2.5 text-[12px] p-2.5 rounded-xl border flex gap-2 items-start ${isDarkMode ? 'bg-white/5 border-white/5' : 'bg-gray-50 border-gray-100'}`}>
-                          <span className="text-[10px] font-black text-amber-500 bg-amber-500/10 px-1.5 py-0.5 rounded uppercase mt-0.5 shrink-0 tracking-widest">메모</span>
+                          <span className="text-xs font-black text-amber-500 bg-amber-500/10 px-1.5 py-0.5 rounded uppercase mt-0.5 shrink-0 tracking-widest">메모</span>
                           <span className={`font-medium leading-snug ${isDarkMode ? 'text-gray-300' : 'text-gray-600'}`}>{l.memo}</span>
                         </div>
                       )}
@@ -534,7 +518,8 @@ export default function LogisticsView({ logs, searchTerm, setSearchTerm, onEdit,
                     </div>
                     <button 
                       onClick={() => onEdit(l)}
-                      className={`p-3 rounded-xl transition-all ${isDarkMode ? 'bg-white/5 text-gray-400 hover:text-white hover:bg-white/10' : 'bg-gray-100 text-gray-500 hover:text-[#059669] hover:bg-emerald-50'}`}
+                      aria-label={`${l.storeName} 기록 수정`}
+                      className={`w-11 h-11 flex items-center justify-center rounded-xl transition-all ${isDarkMode ? 'bg-white/5 text-gray-400 hover:text-white hover:bg-white/10' : 'bg-gray-100 text-gray-500 hover:text-[#059669] hover:bg-emerald-50'}`}
                     >
                       <Edit2 size={16} />
                     </button>
@@ -547,7 +532,7 @@ export default function LogisticsView({ logs, searchTerm, setSearchTerm, onEdit,
                 animate={{ opacity: 1 }}
                 className="p-12 text-center text-gray-500 font-bold"
               >
-                검색 결과가 없습니다.
+                {searchTerm ? '검색 결과가 없습니다.' : '아직 기록이 없습니다.'}
               </motion.div>
             )}
           </AnimatePresence>
