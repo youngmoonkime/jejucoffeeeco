@@ -290,12 +290,138 @@ export default function App() {
         throw new Error(`${targetYear}년 데이터 주소가 설정되지 않았습니다.`);
       }
 
-      // 파일이 연도별로 분리되어 있으므로 시트 이름은 공통적으로 "1월" 형태를 사용한다고 가정합니다.
-      // 만약 2025년 파일의 시트 이름이 "2025년 1월" 형태라면 아래 주석을 해제하고 수정하세요.
-      // const sheetName = targetYear === '2025' ? `${targetYear}년 ${targetMonth}` : targetMonth;
-      const sheetName = targetMonth; 
-      
-      const url = `${urlBase}?sheet=${encodeURIComponent(sheetName)}&t=${timestamp}`;
+      const sheetName = targetMonth;
+      const monthNum = parseInt(targetMonth.replace(/[^0-9]/g, ''), 10);
+
+      // 2025년은 통합 Apps Script의 신규 collections API(year=2025)로 조회하여
+      // 2026년 활성 시트와 섞이지 않도록 연도별 분리 연동
+      if (targetYear === '2025') {
+        const apiUrl = `${urlBase}?action=collections&year=${encodeURIComponent(targetYear)}&month=${encodeURIComponent(String(monthNum))}&t=${timestamp}`;
+        const response = await fetch(apiUrl, { redirect: 'follow' });
+        const result = await response.json();
+
+        if (!result.ok || !result.data) {
+          const errMsg = result.error?.message || result.error || '2025년 데이터를 불러오지 못했습니다.';
+          throw new Error(`${errMsg} (요청: ${targetYear}년 ${sheetName})`);
+        }
+
+        const stores: any[] = result.data.stores || [];
+        // 5주차 데이터가 하나라도 있으면 5주차까지, 아니면 4주차까지 표시
+        const hasWeek5 = stores.some((s) => Array.isArray(s.weeklyKg) && Number(s.weeklyKg[4] || 0) > 0);
+        const weekCount = hasWeek5 ? 5 : 4;
+        const dynamicWeeks = Array.from({ length: weekCount }, (_, i) => `${i + 1}주차`);
+
+        setAvailableWeeks(dynamicWeeks);
+        const effectiveWeek = dynamicWeeks.includes(targetWeek) ? targetWeek : dynamicWeeks[0];
+        if (effectiveWeek !== targetWeek) {
+          setSelectedWeek(effectiveWeek);
+        }
+
+        const parsedLocations = stores.map((store) => {
+          const locName = String(store.storeName || '').trim();
+          const lat = JEJU_COORDS[locName]?.lat || JEJU_COORDS["기본"].lat;
+          const lng = JEJU_COORDS[locName]?.lng || JEJU_COORDS["기본"].lng;
+          const weeks: number[] = Array.from({ length: weekCount }, (_, i) => Number(store.weeklyKg?.[i] || 0));
+
+          const combinedHistory = dynamicWeeks.map((label, idx) => ({
+            name: label,
+            weight: weeks[idx] || 0,
+          }));
+          const targetIdx = dynamicWeeks.indexOf(effectiveWeek);
+          const historyToShow = targetIdx !== -1
+            ? combinedHistory.slice(Math.max(0, targetIdx - 4), targetIdx)
+            : [];
+          const lastWeekWeight = historyToShow.length > 0 ? historyToShow[historyToShow.length - 1].weight : 0;
+
+          // 시트 총계 셀(row[8]) 수식 누락과 무관하게 주차별 합산으로 정확히 계산
+          const totalWeight = weeks.reduce((sum, w) => sum + w, 0);
+          const currentWeight = targetIdx !== -1 ? (weeks[targetIdx] || 0) : 0;
+          const status = currentWeight > 0 ? 'done' : 'pending';
+
+          return {
+            id: Number(store.no) || 0,
+            name: locName,
+            lat,
+            lng,
+            total: totalWeight,
+            currentWeight,
+            status,
+            note: store.note ? String(store.note) : '',
+            category: locName === '다원목장' ? '목장 데이터' : '커피박 수거',
+            mixture: '',
+            temp: '',
+            workingTime: '',
+            depth: '',
+            humidity: '',
+            history: historyToShow.length > 0 ? historyToShow : [{ name: '데이터 없음', weight: 0 }, { name: '데이터 없음', weight: 0 }],
+            lastWeekWeight,
+            joinDate: store.joinedAt ? String(store.joinedAt) : '',
+            leaveDate: store.leftAt ? String(store.leftAt) : '',
+          };
+        });
+
+        const tempLogs: any[] = [];
+        stores.forEach((store) => {
+          const locId = Number(store.no) || 0;
+          const locName = String(store.storeName || '').trim();
+          if (locName === '다원목장') return;
+          dynamicWeeks.forEach((label, idx) => {
+            const w = Number(store.weeklyKg?.[idx] || 0);
+            if (w > 0) {
+              tempLogs.push({
+                id: `${locId}-${label}`,
+                seq: locId,
+                storeName: locName,
+                date: label,
+                time: '기록됨',
+                weight: w,
+                isSkipped: false,
+                weekLabel: label,
+                memo: store.note ? String(store.note) : '',
+                category: '커피박 수거',
+                mixture: '',
+                temp: '',
+                workingTime: '',
+                depth: '',
+                humidity: '',
+              });
+            }
+          });
+        });
+
+        parsedLocations.sort((a: any, b: any) => {
+          if (a.status === 'pending' && b.status !== 'pending') return -1;
+          if (a.status !== 'pending' && b.status === 'pending') return 1;
+          return a.id - b.id;
+        });
+
+        let foundNext = false;
+        const locationsWithNext = parsedLocations.map((loc: any) => {
+          if (loc.category !== '목장 데이터' && loc.status === 'pending' && !foundNext) {
+            foundNext = true;
+            return { ...loc, isNext: true };
+          }
+          return { ...loc, isNext: false };
+        });
+
+        const tempWeeklyTotals = dynamicWeeks.map((label, idx) => ({
+          name: label,
+          weight: stores.reduce((sum, s) => {
+            if (String(s.storeName || '').trim() === '다원목장') return sum;
+            return sum + Number(s.weeklyKg?.[idx] || 0);
+          }, 0),
+        }));
+
+        setLocations(locationsWithNext);
+        setLogs(tempLogs);
+        setRanchLogs([]);
+        setWeeklyTotals(tempWeeklyTotals);
+        setLastSyncTime(new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }));
+        isFirstLoad.current = false;
+        return;
+      }
+
+      const url = `${urlBase}?sheet=${encodeURIComponent(sheetName)}&year=${encodeURIComponent(targetYear)}&t=${timestamp}`;
       const response = await fetch(url, { redirect: 'follow' });
       const result = await response.json();
 
@@ -696,7 +822,7 @@ export default function App() {
     } finally { 
       setIsSyncing(false); 
     }
-  }, [selectedMonth, selectedWeek]);
+  }, [selectedYear, selectedMonth, selectedWeek]);
 
   // Initial Load
   useEffect(() => {

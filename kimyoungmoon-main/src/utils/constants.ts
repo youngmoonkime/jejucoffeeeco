@@ -1,9 +1,9 @@
 export const NAVER_MAP_CLIENT_ID = "vx2n8kyqxd";
 export const APPS_SCRIPT_URLS: Record<string, string> = {
   "2025":
-    "https://script.google.com/macros/s/AKfycbyK85yXiY0oMkMzbqFrUPSbFYJOttvZsqePJ5OPYmdtRaHKgO_bUhxhyDFb8-n0_416/exec", // 2025년 데이터 URL (사용자 입력 필요)
+    "https://script.google.com/macros/s/AKfycbxOvcMux87wnUQPt4FJwKyy7UNi9ipyBxJNhEeMCRxcVEwayuBTEsPVLd1gjn2N5lz5/exec",
   "2026":
-    "https://script.google.com/macros/s/AKfycbzkcThpCLT1f8wrRiMF5XoUTYrfw8IgTkwTzzZ57791Yeu8omBnmeW1-lkg2Y4r7cZs/exec",
+    "https://script.google.com/macros/s/AKfycbxOvcMux87wnUQPt4FJwKyy7UNi9ipyBxJNhEeMCRxcVEwayuBTEsPVLd1gjn2N5lz5/exec",
 };
 
 export const JEJU_COORDS: Record<string, { lat: number; lng: number }> = {
